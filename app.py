@@ -6,12 +6,13 @@ import requests
 import pymupdf
 import streamlit as st
 
-from streamlit_pdf_viewer import pdf_viewer
 from ollama import ResponseError, RequestError
 
 from src.paper_search import search_papers
 from src.pdf_reader import load_research_pdf
 from src.ai_explainer import explain_word, simplify_paragraph
+
+from components.pdf_selector import pdf_selector
 
 
 # =====================================================
@@ -25,7 +26,6 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Load custom CSS
 BASE_DIR = Path(__file__).resolve().parent
 CSS_PATH = BASE_DIR / "assets" / "style.css"
 
@@ -36,52 +36,50 @@ if CSS_PATH.exists():
         unsafe_allow_html=True
     )
 
-# Additional layout corrections
 st.markdown(
-    "<style>"
-    "[data-testid='stMainBlockContainer'] {"
-    "padding-top: 2.5rem !important;"
-    "padding-bottom: 2rem !important;"
-    "}"
-    "[data-testid='stHeader'] {"
-    "background: #F8FAFD !important;"
-    "}"
-    ".researchos-topbar {"
-    "display: flex;"
-    "align-items: center;"
-    "justify-content: space-between;"
-    "gap: 16px;"
-    "min-height: 28px;"
-    "padding: 0;"
-    "margin-bottom: 0.5rem;"
-    "}"
-    ".researchos-eyebrow {"
-    "color: #345DE3;"
-    "font-size: 12px;"
-    "font-weight: 700;"
-    "letter-spacing: 1.2px;"
-    "line-height: 1.6;"
-    "}"
-    ".researchos-topbar-description {"
-    "color: #667085;"
-    "font-size: 13px;"
-    "line-height: 1.6;"
-    "text-align: right;"
-    "}"
-    ".hero {"
-    "padding: 0.75rem 0 1rem !important;"
-    "}"
-    ".hero-title {"
-    "margin: 0 0 0.5rem !important;"
-    "}"
-    ".hero-description {"
-    "margin: 0 !important;"
-    "}"
-    "@media (max-width: 768px) {"
-    ".researchos-topbar {flex-wrap: wrap;}"
-    ".researchos-topbar-description {text-align: left;}"
-    "}"
-    "</style>",
+    """
+<style>
+[data-testid="stMainBlockContainer"] {
+    padding-top: 2.5rem !important;
+    padding-bottom: 2rem !important;
+}
+[data-testid="stHeader"] {
+    background: #F8FAFD !important;
+}
+.researchos-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 28px;
+    margin-bottom: 0.5rem;
+}
+.researchos-eyebrow {
+    color: #345DE3;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1.2px;
+}
+.researchos-topbar-description {
+    color: #667085;
+    font-size: 13px;
+}
+.hero {
+    padding: 0.75rem 0 1rem !important;
+}
+.hero-title {
+    margin: 0 0 0.5rem !important;
+}
+.hero-description {
+    margin: 0 !important;
+}
+@media (max-width: 768px) {
+    .researchos-topbar {
+        flex-wrap: wrap;
+    }
+}
+</style>
+    """.strip(),
     unsafe_allow_html=True
 )
 
@@ -96,6 +94,9 @@ DEFAULT_STATE = {
     "pages": [],
     "pdf_bytes": None,
     "view": "Discover",
+    "selected_text": "",
+    "selected_page": None,
+    "selection_id": None,
     "ai_result": None,
     "ai_task": None,
     "ai_page": None,
@@ -109,7 +110,6 @@ for key, value in DEFAULT_STATE.items():
 
 
 def reset_ai():
-    """Clear previous AI explanations."""
     st.session_state.ai_result = None
     st.session_state.ai_task = None
     st.session_state.ai_page = None
@@ -117,17 +117,21 @@ def reset_ai():
     st.session_state.ai_original = None
 
 
+def reset_selection():
+    st.session_state.selected_text = ""
+    st.session_state.selected_page = None
+    st.session_state.selection_id = None
+
+
 def reset_reader():
-    """Clear the currently loaded paper."""
     st.session_state.selected_paper = None
     st.session_state.pages = []
     st.session_state.pdf_bytes = None
+    reset_selection()
     reset_ai()
 
 
 def open_paper(paper):
-    """Download and prepare a research paper."""
-
     pdf_url = paper.get("pdf_url")
 
     if not pdf_url:
@@ -142,6 +146,7 @@ def open_paper(paper):
         st.session_state.pages = document["pages"]
         st.session_state.pdf_bytes = document["pdf_bytes"]
 
+        reset_selection()
         reset_ai()
 
         st.session_state.view = "Reader"
@@ -166,10 +171,7 @@ with st.sidebar:
 
     st.divider()
 
-    if st.button(
-        "🔎 Discover Papers",
-        use_container_width=True
-    ):
+    if st.button("🔎 Discover Papers", use_container_width=True):
         st.session_state.view = "Discover"
         st.rerun()
 
@@ -198,23 +200,17 @@ with st.sidebar:
     )
 
     st.divider()
-
     st.caption("Local AI · Ollama")
-    st.caption("ResearchOS v0.4")
+    st.caption("ResearchOS v0.5")
 
 
 # =====================================================
 # 4. TOP HEADER
 # =====================================================
 
-# HTML is written without multiline indentation
-# to prevent Markdown treating it as code.
-
 st.markdown(
     '<div class="researchos-topbar">'
-    '<span class="researchos-eyebrow">'
-    'RESEARCH WORKSPACE'
-    '</span>'
+    '<span class="researchos-eyebrow">RESEARCH WORKSPACE</span>'
     '<span class="researchos-topbar-description">'
     'AI-assisted academic reading'
     '</span>'
@@ -231,21 +227,14 @@ if st.session_state.view == "Discover":
 
     st.markdown(
         '<div class="hero">'
-        '<div class="hero-title">'
-        'Your research, simplified.'
-        '</div>'
+        '<div class="hero-title">Your research, simplified.</div>'
         '<div class="hero-description">'
-        'Discover academic papers, read original '
-        'publications, and understand complex research '
-        'with your personal AI assistant.'
+        'Discover academic papers, read original publications, '
+        'and understand complex research with your personal AI assistant.'
         '</div>'
         '</div>',
         unsafe_allow_html=True
     )
-
-    # ---------------------------------------------
-    # SEARCH FORM
-    # ---------------------------------------------
 
     with st.container(border=True):
 
@@ -255,10 +244,7 @@ if st.session_state.view == "Discover":
 
             topic = st.text_input(
                 "What are you researching?",
-                placeholder=(
-                    "Search topics, methods, "
-                    "or research questions..."
-                )
+                placeholder="Search topics, methods, or research questions..."
             )
 
             search_col, button_col = st.columns(
@@ -267,7 +253,6 @@ if st.session_state.view == "Discover":
             )
 
             with search_col:
-
                 limit = st.slider(
                     "Results",
                     min_value=5,
@@ -276,7 +261,6 @@ if st.session_state.view == "Discover":
                 )
 
             with button_col:
-
                 submitted = st.form_submit_button(
                     "Search Papers",
                     type="primary",
@@ -290,13 +274,8 @@ if st.session_state.view == "Discover":
 
             else:
                 try:
-                    with st.spinner(
-                        "Searching academic publications..."
-                    ):
-                        papers = search_papers(
-                            topic.strip(),
-                            limit
-                        )
+                    with st.spinner("Searching academic publications..."):
+                        papers = search_papers(topic.strip(), limit)
 
                     st.session_state.papers = papers
                     reset_reader()
@@ -307,16 +286,10 @@ if st.session_state.view == "Discover":
                 except requests.RequestException as error:
                     st.error(f"Search failed: {error}")
 
-    # ---------------------------------------------
-    # SEARCH RESULTS
-    # ---------------------------------------------
-
     if st.session_state.papers:
 
         st.markdown(
-            '<div class="section-heading">'
-            'Search results'
-            '</div>',
+            '<div class="section-heading">Search results</div>',
             unsafe_allow_html=True
         )
 
@@ -324,9 +297,7 @@ if st.session_state.view == "Discover":
             f"{len(st.session_state.papers)} publications found"
         )
 
-        for index, paper in enumerate(
-            st.session_state.papers
-        ):
+        for index, paper in enumerate(st.session_state.papers):
 
             with st.container(border=True):
 
@@ -336,19 +307,15 @@ if st.session_state.view == "Discover":
                 )
 
                 with title_col:
-
-                    safe_title = html.escape(
+                    title = html.escape(
                         paper.get("title") or "Untitled paper"
                     )
-
-                    st.markdown(f"### {safe_title}")
+                    st.markdown(f"### {title}")
 
                     year = paper.get("year") or "N/A"
-
                     journal = html.escape(
                         paper.get("journal") or "N/A"
                     )
-
                     citations = paper.get("citations", 0)
 
                     st.markdown(
@@ -383,8 +350,7 @@ if st.session_state.view == "Discover":
 
     else:
         st.info(
-            "Search for a topic to begin exploring "
-            "academic literature."
+            "Search for a topic to begin exploring academic literature."
         )
 
 
@@ -401,23 +367,19 @@ elif st.session_state.view == "Reader":
 
     else:
 
-        safe_title = html.escape(
+        title = html.escape(
             paper.get("title") or "Untitled paper"
         )
 
         st.markdown(
-            f'<div class="reader-heading">'
-            f'{safe_title}'
-            f'</div>',
+            f'<div class="reader-heading">{title}</div>',
             unsafe_allow_html=True
         )
 
         year = paper.get("year") or "N/A"
-
         journal = html.escape(
             paper.get("journal") or "N/A"
         )
-
         citations = paper.get("citations", 0)
 
         st.markdown(
@@ -434,17 +396,13 @@ elif st.session_state.view == "Reader":
         pages = st.session_state.pages
         pdf_bytes = st.session_state.pdf_bytes
 
-        # ---------------------------------------------
-        # TWO-COLUMN LAYOUT
-        # ---------------------------------------------
-
         reader_col, assistant_col = st.columns(
             [1.8, 1],
             gap="large"
         )
 
         # =============================================
-        # LEFT — ORIGINAL PDF
+        # LEFT: INTERACTIVE PDF
         # =============================================
 
         with reader_col:
@@ -457,21 +415,55 @@ elif st.session_state.view == "Reader":
                 )
 
                 with toolbar_left:
-                    st.markdown("#### Original paper")
+                    st.markdown("#### Interactive PDF Reader")
 
                 with toolbar_right:
                     st.caption(f"{len(pages)} pages")
 
+                st.caption(
+                    "Highlight text in the document to send it "
+                    "to the AI Reading Assistant."
+                )
+
                 if pdf_bytes:
 
-                    pdf_viewer(
-                        input=pdf_bytes,
-                        width="100%",
-                        height=780
+                    # Custom PDF.js component
+                    selection = pdf_selector(
+                        pdf_bytes,
+                        key=f"interactive_pdf_{paper.get('id', 'paper')}"
                     )
 
+                    if isinstance(selection, dict):
+
+                        selected_text = str(
+                            selection.get("text") or ""
+                        ).strip()
+
+                        selected_page = selection.get("page_number")
+
+                        if selected_text:
+
+                            # Track a new selection using text and page.
+                            selection_id = (
+                                selected_text,
+                                selected_page
+                            )
+
+                            if (
+                                st.session_state.selection_id
+                                != selection_id
+                            ):
+
+                                st.session_state.selected_text = selected_text
+                                st.session_state.selected_page = selected_page
+                                st.session_state.selection_id = selection_id
+
+                                # A new selection should not display
+                                # the previous AI explanation.
+                                reset_ai()
+
                     st.download_button(
-                        "Download PDF",
+                        "Download original PDF",
                         data=pdf_bytes,
                         file_name="research_paper.pdf",
                         mime="application/pdf",
@@ -482,7 +474,7 @@ elif st.session_state.view == "Reader":
                     st.warning("PDF not available.")
 
         # =============================================
-        # RIGHT — AI ASSISTANT
+        # RIGHT: AI READING ASSISTANT
         # =============================================
 
         with assistant_col:
@@ -492,190 +484,232 @@ elif st.session_state.view == "Reader":
                 st.markdown("### ✨ AI Reading Assistant")
 
                 st.caption(
-                    "Understand difficult academic "
-                    "language without leaving the paper."
+                    "Select text from the PDF, then choose "
+                    "how you want to understand it."
                 )
 
+                selected_text = st.session_state.selected_text
+                selected_page = st.session_state.selected_page
+
                 readable_pages = [
-                    page
-                    for page in pages
+                    page for page in pages
                     if page["text"].strip()
                 ]
 
-                if readable_pages:
+                # -------------------------------------
+                # SELECTED TEXT
+                # -------------------------------------
 
-                    page_numbers = [
-                        page["page_number"]
-                        for page in readable_pages
-                    ]
+                st.markdown("#### Selected text")
 
-                    selected_page_number = st.selectbox(
-                        "Source page",
-                        page_numbers
+                if selected_text:
+
+                    st.text_area(
+                        "Text highlighted in the PDF",
+                        value=selected_text,
+                        height=150,
+                        disabled=True
                     )
 
-                    selected_page = next(
-                        page
-                        for page in readable_pages
-                        if page["page_number"]
-                        == selected_page_number
-                    )
-
-                    with st.expander(
-                        "View extracted page text"
-                    ):
-                        st.text_area(
-                            "Extracted source",
-                            value=selected_page["text"],
-                            height=230,
-                            disabled=True
-                        )
-
-                    passage = st.text_area(
-                        "Selected sentence or paragraph",
-                        placeholder=(
-                            "Paste a passage from the "
-                            "PDF to explain it..."
-                        ),
-                        height=140,
-                        key=f"passage_{selected_page_number}"
-                    )
-
-                    tab1, tab2 = st.tabs([
-                        "Vocabulary",
-                        "Simplify"
-                    ])
-
-                    # =================================
-                    # VOCABULARY EXPLANATION
-                    # =================================
-
-                    with tab1:
-
-                        word = st.text_input(
-                            "Difficult word or phrase",
-                            placeholder="e.g. mitigates"
-                        )
-
-                        if st.button(
-                            "Explain word",
-                            type="primary",
-                            use_container_width=True
-                        ):
-
-                            if not passage.strip():
-                                st.warning(
-                                    "Paste the surrounding "
-                                    "sentence first."
-                                )
-
-                            elif not word.strip():
-                                st.warning(
-                                    "Enter a word or phrase."
-                                )
-
-                            else:
-                                try:
-                                    with st.spinner(
-                                        "Generating explanation..."
-                                    ):
-                                        result = explain_word(
-                                            word=word,
-                                            context=passage,
-                                            level=english_level
-                                        )
-
-                                    st.session_state.ai_result = result
-                                    st.session_state.ai_task = "Vocabulary"
-                                    st.session_state.ai_page = selected_page_number
-                                    st.session_state.ai_level = english_level
-                                    st.session_state.ai_original = passage
-
-                                except (
-                                    RequestError,
-                                    ResponseError,
-                                    ValueError,
-                                    ConnectionError
-                                ) as error:
-                                    st.error(f"AI error: {error}")
-
-                    # =================================
-                    # PARAGRAPH SIMPLIFICATION
-                    # =================================
-
-                    with tab2:
-
+                    if selected_page is not None:
                         st.caption(
-                            "Rewrite complex academic "
-                            "language at your chosen level."
+                            f"Source: Page {selected_page}"
                         )
-
-                        if st.button(
-                            "Simplify passage",
-                            type="primary",
-                            use_container_width=True
-                        ):
-
-                            if not passage.strip():
-                                st.warning(
-                                    "Paste a paragraph first."
-                                )
-
-                            else:
-                                try:
-                                    with st.spinner(
-                                        "Simplifying text..."
-                                    ):
-                                        result = simplify_paragraph(
-                                            paragraph=passage,
-                                            level=english_level
-                                        )
-
-                                    st.session_state.ai_result = result
-                                    st.session_state.ai_task = "Simplification"
-                                    st.session_state.ai_page = selected_page_number
-                                    st.session_state.ai_level = english_level
-                                    st.session_state.ai_original = passage
-
-                                except (
-                                    RequestError,
-                                    ResponseError,
-                                    ValueError,
-                                    ConnectionError
-                                ) as error:
-                                    st.error(f"AI error: {error}")
-
-                    # =================================
-                    # AI OUTPUT
-                    # =================================
-
-                    if (
-                        st.session_state.ai_result
-                        and st.session_state.ai_page == selected_page_number
-                    ):
-
-                        st.divider()
-
-                        st.markdown("#### AI explanation")
-
-                        st.write(st.session_state.ai_result)
-
+                    else:
                         st.caption(
-                            f"{st.session_state.ai_task} · "
-                            f"{st.session_state.ai_level} · "
-                            f"Page {selected_page_number}"
+                            "Page number could not be detected."
                         )
-
-                        with st.expander("Compare with original"):
-                            st.write(st.session_state.ai_original)
 
                 else:
-                    st.warning(
-                        "This PDF has no extractable text."
+                    st.info(
+                        "Highlight a word, sentence, or paragraph "
+                        "in the PDF on the left."
                     )
 
+                # -------------------------------------
+                # OPTIONAL MANUAL INPUT
+                # -------------------------------------
+
+                with st.expander("Enter text manually"):
+
+                    manual_text = st.text_area(
+                        "Paste a passage",
+                        height=120,
+                        key="manual_passage"
+                    )
+
+                    manual_page = st.selectbox(
+                        "Source page",
+                        [page["page_number"] for page in readable_pages]
+                        if readable_pages else [1],
+                        key="manual_page"
+                    )
+
+                    if st.button(
+                        "Use this passage",
+                        use_container_width=True
+                    ):
+
+                        if manual_text.strip():
+
+                            st.session_state.selected_text = (
+                                manual_text.strip()
+                            )
+                            st.session_state.selected_page = manual_page
+                            st.session_state.selection_id = (
+                                manual_text.strip(),
+                                manual_page
+                            )
+                            reset_ai()
+                            st.rerun()
+
+                        else:
+                            st.warning("Enter a passage first.")
+
+                st.divider()
+
+                # -------------------------------------
+                # AI ACTIONS
+                # -------------------------------------
+
+                tab1, tab2 = st.tabs([
+                    "Vocabulary",
+                    "Simplify"
+                ])
+
+                with tab1:
+
+                    word = st.text_input(
+                        "Word or phrase to explain",
+                        value=(
+                            selected_text
+                            if selected_text
+                            and len(selected_text.split()) <= 5
+                            else ""
+                        ),
+                        placeholder="e.g. mitigates",
+                        key="vocabulary_word"
+                    )
+
+                    if st.button(
+                        "Explain word",
+                        type="primary",
+                        use_container_width=True
+                    ):
+
+                        if not st.session_state.selected_text:
+                            st.warning(
+                                "Highlight or enter a passage first."
+                            )
+
+                        elif not word.strip():
+                            st.warning(
+                                "Enter a word or phrase to explain."
+                            )
+
+                        else:
+                            try:
+                                with st.spinner(
+                                    "Ollama is generating an explanation..."
+                                ):
+                                    result = explain_word(
+                                        word=word.strip(),
+                                        context=st.session_state.selected_text,
+                                        level=english_level
+                                    )
+
+                                st.session_state.ai_result = result
+                                st.session_state.ai_task = "Vocabulary"
+                                st.session_state.ai_page = (
+                                    st.session_state.selected_page
+                                )
+                                st.session_state.ai_level = english_level
+                                st.session_state.ai_original = (
+                                    st.session_state.selected_text
+                                )
+
+                            except (
+                                RequestError,
+                                ResponseError,
+                                ValueError,
+                                ConnectionError
+                            ) as error:
+                                st.error(f"AI error: {error}")
+
+                with tab2:
+
+                    st.caption(
+                        "Simplify the selected academic passage "
+                        "while preserving its meaning."
+                    )
+
+                    if st.button(
+                        "Simplify passage",
+                        type="primary",
+                        use_container_width=True
+                    ):
+
+                        if not st.session_state.selected_text:
+                            st.warning(
+                                "Highlight or enter a passage first."
+                            )
+
+                        else:
+                            try:
+                                with st.spinner(
+                                    "Simplifying academic text..."
+                                ):
+                                    result = simplify_paragraph(
+                                        paragraph=st.session_state.selected_text,
+                                        level=english_level
+                                    )
+
+                                st.session_state.ai_result = result
+                                st.session_state.ai_task = "Simplification"
+                                st.session_state.ai_page = (
+                                    st.session_state.selected_page
+                                )
+                                st.session_state.ai_level = english_level
+                                st.session_state.ai_original = (
+                                    st.session_state.selected_text
+                                )
+
+                            except (
+                                RequestError,
+                                ResponseError,
+                                ValueError,
+                                ConnectionError
+                            ) as error:
+                                st.error(f"AI error: {error}")
+
+                # -------------------------------------
+                # AI RESPONSE
+                # -------------------------------------
+
+                if st.session_state.ai_result:
+
+                    st.divider()
+                    st.markdown("#### AI explanation")
+
+                    st.write(st.session_state.ai_result)
+
+                    page_label = (
+                        f"Page {st.session_state.ai_page}"
+                        if st.session_state.ai_page is not None
+                        else "Page unknown"
+                    )
+
+                    st.caption(
+                        f"{st.session_state.ai_task} · "
+                        f"{st.session_state.ai_level} · "
+                        f"{page_label}"
+                    )
+
+                    with st.expander("Compare with original"):
+                        st.write(st.session_state.ai_original)
+
         st.caption(
-            "ResearchOS preserves the original paper. "
-            "AI explanations are generated separately "
-            "and should be checked for accuracy."
+            "ResearchOS preserves the original publication. "
+            "AI-generated explanations should be verified "
+            "against the source paper."
         )

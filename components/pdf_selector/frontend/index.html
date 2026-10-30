@@ -1,0 +1,69 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <link
+        rel="stylesheet"
+        href="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf_viewer.min.css"
+    >
+
+    <style>
+        body {
+            margin: 0;
+            padding: 12px;
+            background: #ffffff;
+            font-family: Arial, sans-serif;
+        }
+
+        #viewer {
+            height: 650px;
+            overflow-y: auto;
+            background: #f4f6fa;
+            border-radius: 8px;
+        }
+
+        .page {
+            position: relative;
+            margin: 12px auto;
+            width: fit-content;
+            background: white;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+        }
+
+        canvas {
+            display: block;
+        }
+
+        .textLayer {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+        }
+
+        #selection {
+            padding: 12px;
+            color: #345de3;
+            font-size: 13px;
+            overflow-wrap: anywhere;
+        }
+
+        #status {
+            padding: 10px;
+            color: #667085;
+            font-size: 13px;
+        }
+    </style>
+</head>
+
+<body>
+    <div id="status">Waiting for PDF...</div>
+    <div id="viewer"></div>
+    <div id="selection">Highlight text in the PDF.</div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="./main.js"></script>
+</body>
+</html>
