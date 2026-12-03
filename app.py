@@ -1,6 +1,8 @@
 
 from pathlib import Path
 import html
+import hashlib
+import re
 
 import requests
 import pymupdf
@@ -13,6 +15,9 @@ from src.pdf_reader import load_research_pdf
 from src.ai_explainer import explain_word, simplify_paragraph
 
 from components.pdf_selector import pdf_selector
+from src.rag_pipeline import index_paper
+from src.rag_assistant import ask_paper
+from src.paper_analyzer import analyze_paper
 
 
 # =====================================================
@@ -101,7 +106,14 @@ DEFAULT_STATE = {
     "ai_task": None,
     "ai_page": None,
     "ai_level": None,
-    "ai_original": None
+    "ai_original": None,
+    "rag_index": None,
+    "rag_result": None,
+    "rag_question": None,
+    "rag_language": None,
+    "analysis_result": None,
+    "analysis_language": None,
+    "analysis_level": None
 }
 
 for key, value in DEFAULT_STATE.items():
@@ -123,7 +135,14 @@ def reset_selection():
     st.session_state.selection_id = None
 
 
+def reset_rag():
+    for key in ("rag_index", "rag_result", "rag_question", "rag_language",
+                "analysis_result", "analysis_language", "analysis_level"):
+        st.session_state[key] = None
+
+
 def reset_reader():
+    reset_rag()
     st.session_state.selected_paper = None
     st.session_state.pages = []
     st.session_state.pdf_bytes = None
@@ -148,6 +167,7 @@ def open_paper(paper):
 
         reset_selection()
         reset_ai()
+        reset_rag()
 
         st.session_state.view = "Reader"
         st.rerun()
@@ -201,7 +221,7 @@ with st.sidebar:
 
     st.divider()
     st.caption("Local AI · Ollama")
-    st.caption("ResearchOS v0.5")
+    st.caption("ResearchOS v0.7")
 
 
 # =====================================================
@@ -572,9 +592,11 @@ elif st.session_state.view == "Reader":
                 # AI ACTIONS
                 # -------------------------------------
 
-                tab1, tab2 = st.tabs([
+                tab1, tab2, tab3, tab4 = st.tabs([
                     "Vocabulary",
-                    "Simplify"
+                    "Simplify",
+                    "Ask This Paper",
+                    "Analysis"
                 ])
 
                 with tab1:
@@ -681,6 +703,159 @@ elif st.session_state.view == "Reader":
                                 ConnectionError
                             ) as error:
                                 st.error(f"AI error: {error}")
+
+                with tab3:
+                    st.caption(
+                        "Ask questions about the entire paper. "
+                        "No highlighted passage is required."
+                    )
+                    # Include the PDF fingerprint to distinguish document versions.
+                    paper_id = hashlib.sha256(pdf_bytes or b"").hexdigest()
+                    indexed = st.session_state.rag_index
+                    if indexed and indexed["paper_id"] == paper_id:
+                        st.success(f"Paper indexed · {indexed['total_chunks']} passages")
+                    else:
+                        st.info("The paper will be indexed automatically on your first question.")
+
+                    language = st.selectbox(
+                        "Answer language",
+                        ["English", "Bangla", "Hindi", "Arabic", "Chinese", "German"],
+                        key="rag_answer_language"
+                    )
+                    st.caption("Ask in English for best retrieval quality.")
+                    with st.form(f"rag_question_form_{paper_id}"):
+                        question = st.text_area(
+                            "Ask a question about this paper",
+                            placeholder="What methodology did the authors use?",
+                            height=100
+                        )
+                        ask_submitted = st.form_submit_button(
+                            "Generate Answer", type="primary", use_container_width=True
+                        )
+
+                    if ask_submitted:
+                        if not question.strip():
+                            st.warning("Enter a question first.")
+                        elif not readable_pages:
+                            st.warning("This PDF has no extractable text for indexing.")
+                        else:
+                            st.session_state.rag_result = None
+                            try:
+                                if not indexed or indexed["paper_id"] != paper_id:
+                                    with st.spinner("Indexing paper into ChromaDB..."):
+                                        info = index_paper(paper_id=paper_id, pages=pages)
+                                    st.session_state.rag_index = {
+                                        "paper_id": paper_id, **info
+                                    }
+                                with st.spinner("Retrieving evidence and generating an answer..."):
+                                    result = ask_paper(
+                                        paper_id=paper_id,
+                                        question=question.strip(),
+                                        top_k=5,
+                                        level=english_level,
+                                        language=language
+                                    )
+                                st.session_state.rag_result = result
+                                st.session_state.rag_question = question.strip()
+                                st.session_state.rag_language = language
+                                st.rerun()
+                            except Exception as error:
+                                st.error(f"Research assistant error: {error}")
+
+                    result = st.session_state.rag_result
+                    if result:
+                        st.markdown("#### AI answer")
+                        st.caption(st.session_state.rag_language)
+                        st.write(st.session_state.rag_question)
+                        answer = result.get("answer", "")
+                        st.write(answer or "No answer was generated.")
+                        sources = result.get("sources", [])
+                        source_pages = {int(source["page_number"]) for source in sources}
+                        cited_pages = {int(n) for n in re.findall(r"\[Page\s+(\d+)\]", answer, re.I)}
+                        if cited_pages - source_pages:
+                            st.warning("Some cited pages are not in the retrieved evidence. Verify the answer.")
+                        elif not cited_pages:
+                            st.caption("No explicit page citation was detected in the answer.")
+                        with st.expander(f"View retrieved evidence ({len(sources)} passages)"):
+                            for source in sources:
+                                st.markdown(f"**Page {source['page_number']}**")
+                                st.write(source["text"])
+                                st.divider()
+                        st.caption("Retrieved passages are evidence candidates, not proof that every claim is correct.")
+
+                with tab4:
+                    st.markdown("#### Automated Paper Analysis")
+                    st.caption("Analyse seven research categories without highlighting text.")
+                    analysis_language = st.selectbox(
+                        "Analysis language",
+                        ["English", "Bangla", "Hindi", "Arabic", "Chinese", "German"],
+                        key="analysis_language_choice"
+                    )
+                    if st.button("Analyse Entire Paper", type="primary",
+                                 use_container_width=True, key="run_analysis"):
+                        if not readable_pages:
+                            st.warning("This PDF has no extractable text.")
+                        else:
+                            st.session_state.analysis_result = None
+                            try:
+                                with st.status("Preparing paper analysis...", expanded=True) as status:
+                                    current_index = st.session_state.rag_index
+                                    if not current_index or current_index["paper_id"] != paper_id:
+                                        st.write("Indexing paper into ChromaDB...")
+                                        info = index_paper(paper_id=paper_id, pages=pages)
+                                        st.session_state.rag_index = {"paper_id": paper_id, **info}
+                                    else:
+                                        st.write("Reusing existing paper index.")
+                                    st.write("Retrieving evidence and analysing seven categories. This may take several minutes.")
+                                    analysis = analyze_paper(
+                                        paper_id=paper_id, top_k=5,
+                                        level=english_level, language=analysis_language
+                                    )
+                                    st.session_state.analysis_result = analysis.model_dump(mode="json")
+                                    st.session_state.analysis_language = analysis_language
+                                    st.session_state.analysis_level = english_level
+                                    status.update(label="Analysis complete", state="complete", expanded=False)
+                            except Exception as error:
+                                st.error(f"Paper analysis failed: {error}")
+
+                    analysis_data = st.session_state.analysis_result
+                    if analysis_data:
+                        import json
+                        st.caption(f"{st.session_state.analysis_language} · {st.session_state.analysis_level}")
+                        labels = {
+                            "research_objective": "Research objective",
+                            "methodology": "Methodology",
+                            "dataset": "Dataset",
+                            "key_findings": "Key findings",
+                            "limitations": "Limitations",
+                            "future_research": "Future research",
+                            "research_contribution": "Research contribution"
+                        }
+                        for field, label in labels.items():
+                            section = analysis_data[field]
+                            with st.container(border=True):
+                                st.markdown(f"**{label}**")
+                                st.write(section["summary"])
+                                if section["evidence_found"]:
+                                    page_numbers = sorted(set(section["pages"]))
+                                    st.caption("Cited PDF pages: " + ", ".join(map(str, page_numbers)))
+                                    with st.expander("Inspect cited page text"):
+                                        for page in pages:
+                                            if page["page_number"] in page_numbers:
+                                                st.markdown(f"**Page {page['page_number']}**")
+                                                st.text(page["text"])
+                                else:
+                                    st.caption("Insufficient retrieved evidence")
+                        st.download_button(
+                            "Export analysis as JSON",
+                            data=json.dumps({"paper_title": paper.get("title"),
+                                             "language": st.session_state.analysis_language,
+                                             "level": st.session_state.analysis_level,
+                                             "analysis": analysis_data}, ensure_ascii=False, indent=2),
+                            file_name="paper_analysis.json", mime="application/json",
+                            key="download_analysis", use_container_width=True
+                        )
+                        st.caption("Page references identify retrieved pages, not verified factual support. Check the original paper.")
 
                 # -------------------------------------
                 # AI RESPONSE
