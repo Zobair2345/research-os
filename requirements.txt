@@ -64,6 +64,8 @@ pillow==13.0.0
 propcache==0.5.4
 protobuf==7.36.2
 psutil==7.2.2
+psycopg==3.3.9
+psycopg-binary==3.3.9
 pyarrow==26.0.0
 pybase64==1.5.2
 pydantic==2.14.3

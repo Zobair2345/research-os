@@ -1,4 +1,15 @@
+# Virtual environment
 .venv/
+
+# Python cache
 __pycache__/
+*.pyc
+
+# Environment variables and credentials
 .env
+
+# macOS system files
 .DS_Store
+
+# Local vector database
+data/chroma_db/
